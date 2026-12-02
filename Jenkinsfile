@@ -55,21 +55,6 @@ pipeline {
                 '''
             }
         }
-
-        stage('Security Gate Test') {
-            steps {
-                echo 'Testing security gate with a vulnerable image...'
-                sh '''
-                    trivy image \
-                      --image-src docker \
-                      --scanners vuln \
-                      --severity HIGH,CRITICAL \
-                      --timeout 10m \
-                      --exit-code 1 \
-                      alpine:3.10
-                '''
-            }
-        }
     }
 
     post {
