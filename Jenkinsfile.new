@@ -1,0 +1,148 @@
+pipeline {
+    agent {
+        kubernetes {
+            yaml '''
+apiVersion: v1
+kind: Pod
+spec:
+  serviceAccountName: jenkins
+  containers:
+    - name: kaniko
+      image: gcr.io/kaniko-project/executor:v1.23.2-debug
+      command: ["/busybox/sh", "-c", "cat"]
+      tty: true
+      volumeMounts:
+        - name: docker-config
+          mountPath: /kaniko/.docker/
+          readOnly: true
+
+    - name: trivy
+      image: aquasec/trivy:0.69.3
+      command: ["/bin/sh", "-c", "cat"]
+      tty: true
+
+    - name: crane
+      image: gcr.io/go-containerregistry/crane:debug
+      command: ["/busybox/sh", "-c", "cat"]
+      tty: true
+      volumeMounts:
+        - name: docker-config
+          mountPath: /root/.docker
+          readOnly: true
+
+    - name: kubectl
+      image: bitnami/kubectl:1.36.0
+      command: ["/bin/sh", "-c", "cat"]
+      tty: true
+
+  volumes:
+    - name: docker-config
+      secret:
+        secretName: dockerhub-creds
+        items:
+          - key: .dockerconfigjson
+            path: config.json
+'''
+        }
+    }
+
+    options {
+        timestamps()
+        disableConcurrentBuilds()
+    }
+
+    environment {
+        IMAGE = 'moaz215/devops-webapp'
+        IMAGE_TAG = "build-${BUILD_NUMBER}"
+        CANDIDATE_TAG = "candidate-${BUILD_NUMBER}"
+    }
+
+    stages {
+        stage('Checkout TEST') {
+            steps {
+                checkout([
+                    $class: 'GitSCM',
+                    branches: [[name: '*/main']],
+                    userRemoteConfigs: [[
+                        url: 'https://github.com/M0az2/TEST.git',
+                        credentialsId: 'github-creds'
+                    ]]
+                ])
+            }
+        }
+
+        stage('Build and Push Candidate') {
+            steps {
+                container('kaniko') {
+                    sh '''
+                        /kaniko/executor \
+                          --context dir://$WORKSPACE/app \
+                          --dockerfile $WORKSPACE/app/Dockerfile \
+                          --destination ${IMAGE}:${CANDIDATE_TAG} \
+                          --cache=false
+                    '''
+                }
+            }
+        }
+
+        stage('Trivy Security Gate') {
+            steps {
+                container('trivy') {
+                    sh '''
+                        echo "Scanning ${IMAGE}:${CANDIDATE_TAG}"
+
+                        trivy image \
+                          --image-src remote \
+                          --scanners vuln \
+                          --severity UNKNOWN,MEDIUM,HIGH,CRITICAL \
+                          --timeout 10m \
+                          --exit-code 1 \
+                          --format table \
+                          "${IMAGE}:${CANDIDATE_TAG}"
+                    '''
+                }
+            }
+        }
+
+        stage('Promote Verified Image') {
+            steps {
+                container('crane') {
+                    sh '''
+                        crane copy \
+                          "${IMAGE}:${CANDIDATE_TAG}" \
+                          "${IMAGE}:${IMAGE_TAG}"
+                    '''
+                }
+            }
+        }
+
+        stage('Deploy to EKS') {
+            steps {
+                container('kubectl') {
+                    sh '''
+                        sed -i \
+                          "s|YOUR_DOCKERHUB_USER/devops-webapp:latest|${IMAGE}:${IMAGE_TAG}|g" \
+                          k8s/app/deployment.yaml
+
+                        kubectl apply -f k8s/app/
+
+                        kubectl rollout status deployment/webapp \
+                          -n app \
+                          --timeout=180s
+
+                        kubectl get pods -n app -l app=webapp -o wide
+                    '''
+                }
+            }
+        }
+    }
+
+    post {
+        success {
+            echo 'SUCCESS: Image scanned, promoted and deployed.'
+        }
+        failure {
+            echo 'FAILED: Pipeline stopped. Check the stage logs.'
+        }
+    }
+}
