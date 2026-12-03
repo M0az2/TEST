@@ -31,8 +31,29 @@ spec:
           readOnly: true
 
     - name: kubectl
-      image: bitnami/kubectl:1.36.0
-      command: ["/bin/sh", "-c", "cat"]
+      image: alpine:3.22
+      command:
+        - /bin/sh
+        - -c
+        - |
+          set -eu
+          ARCH="$(uname -m)"
+          case "$ARCH" in
+            x86_64) ARCH=amd64 ;;
+            aarch64) ARCH=arm64 ;;
+            *) echo "Unsupported architecture: $ARCH"; exit 1 ;;
+          esac
+
+          wget -q "https://dl.k8s.io/release/v1.36.2/bin/linux/${ARCH}/kubectl" \
+            -O /usr/local/bin/kubectl
+
+          wget -q "https://dl.k8s.io/release/v1.36.2/bin/linux/${ARCH}/kubectl.sha256" \
+            -O /tmp/kubectl.sha256
+
+          echo "$(cat /tmp/kubectl.sha256)  /usr/local/bin/kubectl" | sha256sum -c -
+          chmod +x /usr/local/bin/kubectl
+
+          sleep 3600000
       tty: true
 
   volumes:
